@@ -1,0 +1,7 @@
+# text<TAB>expected-begin-byte<TAB>expected-end-byte<TAB>acceptable-corrections
+我喜欢吃苹果	-	-	-
+我在北京，我去上海	-	-	-
+我喜欢吃苹菓	12	18	苹果
+我吃平果	6	12	苹果
+事再	0	6	实在
+我喜欢吃苹果果	12	21	苹果

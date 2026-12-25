@@ -53,6 +53,7 @@
 #include "../hunspell/hunspell.hxx"
 #include "../hunspell/csutil.hxx"
 #include "../hunspell/hunzip.hxx"
+#include "chinese_spellcheck_cli.hxx"
 
 #define INPUTLEN 50
 
@@ -1956,6 +1957,190 @@ char* search(char* begin, char* name, const char* ext) {
   }
 }
 
+// Resolve an optional UTF-8 Chinese resource using the same search path as
+// Hunspell dictionaries. Explicit environment overrides are useful for
+// development and take precedence over DICPATH and the standard data dirs.
+static bool resolve_chinese_resource(char* search_path,
+                                     char* dictionary_name,
+                                     const char* extension,
+                                     const char* environment_name,
+                                     bool required,
+                                     std::string& result,
+                                     std::string& error) {
+  const char* override_path = getenv(environment_name);
+  if (override_path && *override_path) {
+    if (strcmp(override_path, "-") == 0 && !required) {
+      result.clear();
+      return true;
+    }
+    if (!exist(override_path)) {
+      error.assign(environment_name);
+      error.append(" points to a file that does not exist: ");
+      error.append(override_path);
+      return false;
+    }
+    result.assign(override_path);
+    return true;
+  }
+
+  char* found = search(search_path, dictionary_name, extension);
+  if (found) {
+    result.assign(found);
+    free(found);
+    return true;
+  }
+  result.clear();
+  if (required) {
+    error.assign("Can't find ");
+    error.append(dictionary_name);
+    error.append(extension);
+    error.append(" in the Hunspell dictionary search path. Set ");
+    error.append(environment_name);
+    error.append(" or add its directory to DICPATH.");
+    return false;
+  }
+  return true;
+}
+
+static bool is_utf8_encoding_name(const char* encoding) {
+  if (!encoding || !*encoding)
+    return true;
+  return (strcmp(encoding, "UTF-8") == 0) ||
+         (strcmp(encoding, "utf-8") == 0) ||
+         (strcmp(encoding, "UTF8") == 0) ||
+         (strcmp(encoding, "utf8") == 0) ||
+         (strcmp(encoding, "UTF_8") == 0) ||
+         (strcmp(encoding, "utf_8") == 0);
+}
+
+static int run_chinese_spellcheck(char* dictionary_name,
+                                  char* search_path,
+                                  int argc,
+                                  char** argv,
+                                  int first_file,
+                                  int format,
+                                  int mode,
+                                  const char* input_encoding,
+                                  bool show_path,
+                                  bool has_personal_dictionary,
+                                  const char* password,
+                                  bool print_good,
+                                  bool warn_rare,
+                                  bool check_url,
+                                  bool check_apostrophe,
+                                  bool print_filename_explicit,
+                                  bool trace) {
+  if (format != FMT_TEXT) {
+    fprintf(stderr, "%s\n",
+            "Chinese spell checking currently accepts plain UTF-8 text only; "
+            "HTML, XML, ODF, TeX, nroff, and -1 modes are not supported.");
+    return 1;
+  }
+  if (mode != NORMAL && mode != BADWORD && mode != WORDFILTER &&
+      mode != BADLINE) {
+    fprintf(stderr, "%s\n",
+            "This Hunspell mode is not supported by the Chinese text checker; "
+            "use the default mode, -l, -w, or -L.");
+    return 1;
+  }
+  if (!is_utf8_encoding_name(input_encoding)) {
+    fprintf(stderr, "%s\n",
+            "Chinese dictionaries require UTF-8 input; use -i UTF-8.");
+    return 1;
+  }
+  if (has_personal_dictionary) {
+    fprintf(stderr, "%s\n",
+            "Personal word lists (-p / WORDLIST) are not supported in "
+            "Chinese mode yet.");
+    return 1;
+  }
+  if (HOME && !nodefaultprivdic) {
+    std::string user_dictionary_path(HOME);
+#ifndef WIN32
+    user_dictionary_path.append("/");
+#endif
+    user_dictionary_path.append(DICBASENAME);
+    user_dictionary_path.append(basename(dictionary_name, DIRSEPCH));
+    if (exist(user_dictionary_path.c_str())) {
+      fprintf(stderr, "%s\n",
+              "A default Hunspell personal dictionary exists, but personal "
+              "dictionaries are not supported in Chinese mode yet.");
+      return 1;
+    }
+  }
+  if (password) {
+    fprintf(stderr, "%s\n",
+            "Encrypted Hunspell dictionaries (-P) are not used in Chinese mode.");
+    return 1;
+  }
+  if (print_good || warn_rare || check_url || check_apostrophe ||
+      print_filename_explicit || trace) {
+    fprintf(stderr, "%s\n",
+            "-F, -G, -r, --trace, --check-url, and --check-apostrophe are "
+            "not supported in Chinese mode.");
+    return 1;
+  }
+
+  std::string lexicon_path;
+  std::string confusion_path;
+  std::string bigram_path;
+  std::string error;
+  if (!resolve_chinese_resource(search_path, dictionary_name, ".lexicon",
+                                "HUNSPELL_CHINESE_LEXICON", true,
+                                lexicon_path, error)) {
+    fprintf(stderr, "hunspell: %s\n", error.c_str());
+    return 1;
+  }
+  if (!resolve_chinese_resource(search_path, dictionary_name, ".confusions",
+                                "HUNSPELL_CHINESE_CONFUSIONS", false,
+                                confusion_path, error) ||
+      !resolve_chinese_resource(search_path, dictionary_name, ".bigrams",
+                                "HUNSPELL_CHINESE_BIGRAMS", false,
+                                bigram_path, error)) {
+    fprintf(stderr, "hunspell: %s\n", error.c_str());
+    return 1;
+  }
+
+  ChineseSpellChecker checker;
+  if (!checker.load_lexicon(lexicon_path, &error)) {
+    fprintf(stderr, "hunspell: %s\n", error.c_str());
+    return 1;
+  }
+  if (!confusion_path.empty() &&
+      !checker.load_confusions(confusion_path, &error)) {
+    fprintf(stderr, "hunspell: %s\n", error.c_str());
+    return 1;
+  }
+  if (!bigram_path.empty() && !checker.load_bigrams(bigram_path, &error)) {
+    fprintf(stderr, "hunspell: %s\n", error.c_str());
+    return 1;
+  }
+  if (!checker.has_confusions())
+    fprintf(stderr, "%s\n",
+            "hunspell: note: no Chinese confusion table loaded.");
+  if (!checker.has_bigrams())
+    fprintf(stderr, "%s\n",
+            "hunspell: note: no Chinese bigram model loaded; using unigram scoring.");
+
+  if (show_path) {
+    fprintf(stderr, "CHINESE LEXICON:\n%s\n", lexicon_path.c_str());
+    if (!confusion_path.empty())
+      fprintf(stderr, "CHINESE CONFUSIONS:\n%s\n", confusion_path.c_str());
+    if (!bigram_path.empty())
+      fprintf(stderr, "CHINESE BIGRAMS:\n%s\n", bigram_path.c_str());
+    if (first_file < 0)
+      return 0;
+  }
+
+  ChineseSpellcheckOutputMode output_mode = CHINESE_SPELLCHECK_REPORT;
+  if (mode == BADWORD)
+    output_mode = CHINESE_SPELLCHECK_WORDS;
+  else if (mode == WORDFILTER || mode == BADLINE)
+    output_mode = CHINESE_SPELLCHECK_LINES;
+
+  return chinese_spellcheck_files(checker, argc, argv, first_file, output_mode);
+}
+
 int main(int argc, char** argv) {
   std::string buf;
   Hunspell* pMS[DMAX];
@@ -1963,6 +2148,7 @@ int main(int argc, char** argv) {
   int arg_files = -1;  // first filename argumentum position in argv
   int format = FMT_TEXT;
   int argstate = 0;
+  bool print_filename_explicit = false;
 
 #ifdef HAVE_LOCALE_H
   setlocale(LC_ALL, "");
@@ -2075,6 +2261,7 @@ int main(int argc, char** argv) {
           stderr, "%s",
           gettext(
               "Example: hunspell -d en_US file.txt    # interactive spelling\n"
+              "         hunspell -d zh_CN file.txt    # Chinese UTF-8 text\n"
               "         hunspell -i utf-8 file.txt    # check UTF-8 encoded "
               "file\n"
               "         hunspell -l -- *.odt          # print misspelled words "
@@ -2190,6 +2377,7 @@ int main(int argc, char** argv) {
         filter_mode = AUTO3;
     } else if ((strcmp(argv[i], "-F") == 0)) {
       print_filename = true;
+      print_filename_explicit = true;
     } else if ((strcmp(argv[i], "-G") == 0)) {
       printgood = 1;
     } else if ((strcmp(argv[i], "-1") == 0)) {
@@ -2349,6 +2537,32 @@ int main(int argc, char** argv) {
 
   if (!privdicname)
     privdicname = mystrdup(getenv("WORDLIST"));
+  if (contains_chinese_spellcheck_dictionary(dicname)) {
+    if (!is_chinese_spellcheck_dictionary(dicname)) {
+      fprintf(stderr, "%s\n",
+              "Chinese mode currently requires one dictionary: zh_CN or zh_TW.");
+      if (dicname)
+        free(dicname);
+      if (privdicname)
+        free(privdicname);
+      if (path)
+        free(path);
+      return 1;
+    }
+    const char* input_encoding = io_enc ? io_enc : ui_enc;
+    const int result = run_chinese_spellcheck(
+        dicname, path, argc, argv, arg_files, format, filter_mode,
+        input_encoding, showpath, privdicname != nullptr, key, printgood != 0,
+        warn != 0, checkurl != 0, checkapos != 0, print_filename_explicit,
+        printtrace != 0);
+    if (dicname)
+      free(dicname);
+    if (privdicname)
+      free(privdicname);
+    if (path)
+      free(path);
+    return result;
+  }
 
   char* dicplus = strchr(dicname, ',');
   if (dicplus)

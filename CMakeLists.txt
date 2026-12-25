@@ -38,6 +38,7 @@ install(FILES
   src/hunspell/hunversion.h
   src/hunspell/w_char.hxx
   src/hunspell/atypes.hxx
+  src/hunspell/chinese_spellchecker.hxx
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/hunspell)
 
 file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/hunspell-config.cmake

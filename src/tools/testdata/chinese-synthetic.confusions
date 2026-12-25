@@ -1,0 +1,14 @@
+# SYNTHETIC TEST DATA ONLY.
+# source=hand-authored test fixture
+# version=1
+# license=MIT-like test data; not linguistic reference data
+# tone_policy=not-applicable; polyphonic_characters=not-evaluated
+# script_coverage=simplified
+事	实	H	0
+再	在	H	0
+因	应	H	0
+以	已	H	0
+末	未	V	0
+事	是	H	0
+甲	乙	H	0
+甲	丙	H	0
